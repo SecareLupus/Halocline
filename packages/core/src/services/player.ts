@@ -407,6 +407,7 @@ export class PlayerService {
     const item = this.current
     if (!item) return
     if (this.state.current?.engine === 'direct') {
+      console.warn(`[player] direct engine failed (${message}); resuming on the fallback`)
       this.health.directFailed(message)
       this.start(item, this.positionNow(), true)
       return

@@ -12,8 +12,19 @@ import {
   type APIResponseTypes,
   type Types,
 } from 'youtubei.js'
+import { Agent } from 'undici'
 import { PoTokenMinter, runInPage, type PageRuntime } from './po-token'
 import { identityOptions, type YtmIdentity } from './ytm'
+
+/**
+ * youtube.com sometimes sends about 18 KB of response headers (a 13 KB
+ * `Connection-Allowlist-Report-Only` among them), past the 16 KiB Node's fetch
+ * accepts, which fails as a bare "fetch failed". The same undici version as
+ * Node's own fetch, with room to spare.
+ */
+const youtubeAgent = new Agent({ maxHeaderSize: 64 * 1024 })
+const youtubeFetch: typeof globalThis.fetch = (input, init) =>
+  globalThis.fetch(input, { ...init, dispatcher: youtubeAgent } as RequestInit)
 
 /** Which step of opening a stream failed, for health and `test:stream` (PLAN §4). */
 export type StreamStep = 'po_token' | 'player' | 'decipher' | 'sabr'
@@ -65,7 +76,7 @@ export class YtmStreamer implements AudioSource {
   private readonly fetch: typeof globalThis.fetch
 
   constructor(private readonly options: YtmStreamerOptions) {
-    this.fetch = options.fetch ?? globalThis.fetch
+    this.fetch = options.fetch ?? youtubeFetch
     this.minter = new PoTokenMinter(options.runtime, this.fetch)
     // youtubei.js extracts the decipher functions from the player script; they
     // run in the page alongside BotGuard. There is one streamer per process.
@@ -127,6 +138,11 @@ export class YtmStreamer implements AudioSource {
         },
       },
     })
+    // YouTube sometimes rejects every token one minter makes ("attestation
+    // pending" until the stream stalls out). The minter would otherwise be kept
+    // until its integrity token expires, so a failed stream drops it and the
+    // next one starts over.
+    let aborted = false
     try {
       const { audioStream } = sabr.start({
         audioFormat,
@@ -136,10 +152,16 @@ export class YtmStreamer implements AudioSource {
       return {
         mimeType: audioFormat.mimeType ?? 'audio/webm',
         contentLength: audioFormat.contentLength ?? null,
-        body: audioStream as ReadableStream<Uint8Array>,
-        abort: () => void sabr.abort(),
+        body: onStreamError(audioStream as ReadableStream<Uint8Array>, () => {
+          if (!aborted) this.minter.reset()
+        }),
+        abort: () => {
+          aborted = true
+          void sabr.abort()
+        },
       }
     } catch (err) {
+      this.minter.reset()
       throw new StreamError('sabr', err)
     }
   }
@@ -188,6 +210,24 @@ async function step<T>(name: StreamStep, work: () => Promise<T>): Promise<T> {
   } catch (err) {
     throw err instanceof StreamError ? err : new StreamError(name, err)
   }
+}
+
+/** Passes `stream` through, calling `failed` if it errors. */
+export function onStreamError<T>(stream: ReadableStream<T>, failed: () => void): ReadableStream<T> {
+  const reader = stream.getReader()
+  return new ReadableStream<T>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      } catch (err) {
+        failed()
+        controller.error(err)
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  })
 }
 
 async function decipherUrl(yt: Innertube, response: PlayerResponse): Promise<string> {

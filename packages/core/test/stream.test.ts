@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { chooseSource, CircuitBreaker, type Source } from '../src'
+import { onStreamError } from '../src/providers/ytm-stream'
 
 const src = (id: string, kind: Source['kind'], available = true): Source => ({
   id,
@@ -60,5 +61,37 @@ describe('CircuitBreaker', () => {
     expect(breaker.allowsDirect).toBe(true)
     breaker.recordSuccess()
     expect(breaker.consecutiveFailures).toBe(0)
+  })
+})
+
+describe('onStreamError', () => {
+  const read = async (stream: ReadableStream<number>) => {
+    const out: number[] = []
+    for await (const chunk of stream) out.push(chunk)
+    return out
+  }
+
+  it('passes a stream through untouched', async () => {
+    let failures = 0
+    const source = new ReadableStream<number>({
+      start(c) {
+        c.enqueue(1)
+        c.enqueue(2)
+        c.close()
+      },
+    })
+    expect(await read(onStreamError(source, () => failures++))).toEqual([1, 2])
+    expect(failures).toBe(0)
+  })
+  it('reports an error and passes it on', async () => {
+    let failures = 0
+    const source = new ReadableStream<number>({
+      start(c) {
+        c.enqueue(1)
+        c.error(new Error('Stream stalled 3 times. Aborting'))
+      },
+    })
+    await expect(read(onStreamError(source, () => failures++))).rejects.toThrow('stalled')
+    expect(failures).toBe(1)
   })
 })

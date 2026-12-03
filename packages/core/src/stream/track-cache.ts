@@ -169,6 +169,7 @@ export class TrackCache implements TrackStore {
         await this.evict()
       } catch (err) {
         download.error = err instanceof Error ? err : new Error(String(err))
+        console.warn(`[track-cache] ${videoId}: ${download.error.message}`)
         download.abort()
         await handle?.close().catch(() => {})
         if (download.part) await unlink(download.part).catch(() => {})

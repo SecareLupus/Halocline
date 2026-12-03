@@ -19,6 +19,7 @@
     "bgutils-js": "4.0.3",
     "googlevideo": "5.0.1",
     "music-metadata": "~12.2.3",
+    "undici": "7.30.1",
     "youtubei.js": "18.3.0",
     "zod": "^4.6.7"
   },
